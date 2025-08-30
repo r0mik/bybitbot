@@ -10,6 +10,8 @@ class BybitTradingHelper:
     def __init__(self):
         self.base_url = "https://api.bybit.com"
         self.top_pairs = [
+
+            
             "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT",
             "ADAUSDT", "DOGEUSDT", "AVAXUSDT", "DOTUSDT", "MATICUSDT",
             "LINKUSDT", "LTCUSDT", "UNIUSDT", "ATOMUSDT", "NEARUSDT",
@@ -541,6 +543,290 @@ class BybitTradingHelper:
         
         params = analysis['bot_parameters']
         print(f"Bot Setup: {params['strategy']} | Grid: {params['grid_spacing']} | TP: {params['take_profit']} | SL: {params['stop_loss']}")
+    
+    def find_best_strategies_now(self, top_n: int = 10) -> Dict:
+        """Find the best trading strategies for current market conditions"""
+        print(f"🔍 Finding best strategies for current market conditions...")
+        print(f"Analyzing top {top_n} opportunities...")
+        
+        all_analyses = []
+        strategy_recommendations = {
+            "timestamp": datetime.now().isoformat(),
+            "market_conditions": "NEUTRAL",
+            "top_strategies": [],
+            "strategy_distribution": {},
+            "risk_summary": {}
+        }
+        
+        # Analyze all top pairs
+        for i, symbol in enumerate(self.top_pairs, 1):
+            try:
+                print(f"Analyzing {symbol} ({i}/{len(self.top_pairs)})...")
+                analysis = self.analyze_coin(symbol)
+                
+                if "error" not in analysis:
+                    # Get strategy recommendation
+                    strategy_info = self.analyze_strategy_fit(analysis)
+                    analysis["strategy_info"] = strategy_info
+                    
+                    all_analyses.append(analysis)
+                
+                time.sleep(0.1)  # Rate limiting
+                
+            except Exception as e:
+                print(f"Error analyzing {symbol}: {e}")
+        
+        # Sort by strategy score
+        all_analyses.sort(key=lambda x: x.get("strategy_info", {}).get("score", 0), reverse=True)
+        
+        # Get top strategies
+        strategy_recommendations["top_strategies"] = all_analyses[:top_n]
+        
+        # Analyze strategy distribution
+        strategy_counts = {}
+        risk_counts = {"LOW": 0, "MEDIUM": 0, "HIGH": 0}
+        
+        for analysis in all_analyses:
+            strategy = analysis.get("strategy_info", {}).get("recommended_strategy", "UNKNOWN")
+            risk = analysis.get("signals", {}).get("risk_level", "MEDIUM")
+            
+            strategy_counts[strategy] = strategy_counts.get(strategy, 0) + 1
+            risk_counts[risk] = risk_counts.get(risk, 0) + 1
+        
+        strategy_recommendations["strategy_distribution"] = strategy_counts
+        strategy_recommendations["risk_summary"] = risk_counts
+        
+        # Determine overall market conditions
+        bullish_count = len([a for a in all_analyses if a.get("signals", {}).get("trend", "").startswith("BULL")])
+        bearish_count = len([a for a in all_analyses if a.get("signals", {}).get("trend", "").startswith("BEAR")])
+        
+        if bullish_count > bearish_count * 1.5:
+            strategy_recommendations["market_conditions"] = "BULLISH"
+        elif bearish_count > bullish_count * 1.5:
+            strategy_recommendations["market_conditions"] = "BEARISH"
+        
+        return strategy_recommendations
+    
+    def analyze_strategy_fit(self, analysis: Dict) -> Dict:
+        """Analyze which strategy fits best for a given coin"""
+        signals = analysis.get("signals", {})
+        volatility = analysis.get("volatility", 0)
+        current_price = analysis.get("current_price", 1)
+        rsi = analysis.get("rsi", 50)
+        
+        vol_pct = (volatility / current_price) * 100 if current_price > 0 else 0
+        
+        strategy_scores = {
+            "GRID": 0,
+            "SCALPING": 0,
+            "TREND_FOLLOWING": 0,
+            "MEAN_REVERSION": 0,
+            "MOMENTUM": 0
+        }
+        
+        # Grid Trading Score
+        if vol_pct < 2:  # Low volatility
+            strategy_scores["GRID"] += 30
+        elif vol_pct < 4:  # Medium volatility
+            strategy_scores["GRID"] += 20
+        else:
+            strategy_scores["GRID"] += 10
+        
+        if signals.get("trend") == "NEUTRAL":
+            strategy_scores["GRID"] += 25
+        
+        # Scalping Score
+        if vol_pct > 3:  # High volatility
+            strategy_scores["SCALPING"] += 35
+        elif vol_pct > 2:
+            strategy_scores["SCALPING"] += 25
+        
+        if signals.get("strength") == "HIGH":
+            strategy_scores["SCALPING"] += 20
+        
+        # Trend Following Score
+        if signals.get("trend") in ["STRONG_BULLISH", "STRONG_BEARISH"]:
+            strategy_scores["TREND_FOLLOWING"] += 40
+        elif signals.get("trend") in ["BULLISH", "BEARISH"]:
+            strategy_scores["TREND_FOLLOWING"] += 25
+        
+        if signals.get("confidence", 0) > 70:
+            strategy_scores["TREND_FOLLOWING"] += 20
+        
+        # Mean Reversion Score
+        if rsi < 25 or rsi > 75:
+            strategy_scores["MEAN_REVERSION"] += 35
+        elif rsi < 30 or rsi > 70:
+            strategy_scores["MEAN_REVERSION"] += 25
+        
+        if signals.get("trend") == "NEUTRAL":
+            strategy_scores["MEAN_REVERSION"] += 15
+        
+        # Momentum Score
+        price_change = analysis.get("price_change_24h", 0)
+        if abs(price_change) > 5:
+            strategy_scores["MOMENTUM"] += 30
+        elif abs(price_change) > 3:
+            strategy_scores["MOMENTUM"] += 20
+        
+        if signals.get("strength") == "HIGH":
+            strategy_scores["MOMENTUM"] += 20
+        
+        # Find best strategy
+        best_strategy = max(strategy_scores, key=strategy_scores.get)
+        best_score = strategy_scores[best_strategy]
+        
+        # Calculate strategy-specific parameters
+        strategy_params = self.get_strategy_parameters(best_strategy, analysis)
+        
+        return {
+            "recommended_strategy": best_strategy,
+            "score": best_score,
+            "all_scores": strategy_scores,
+            "parameters": strategy_params,
+            "reasoning": self.get_strategy_reasoning(best_strategy, analysis)
+        }
+    
+    def get_strategy_parameters(self, strategy: str, analysis: Dict) -> Dict:
+        """Get optimal parameters for a specific strategy"""
+        signals = analysis.get("signals", {})
+        volatility = analysis.get("volatility", 0)
+        current_price = analysis.get("current_price", 1)
+        
+        vol_pct = (volatility / current_price) * 100 if current_price > 0 else 0
+        
+        if strategy == "GRID":
+            if vol_pct < 1.5:
+                spacing = "0.3%"
+                take_profit = "0.8%"
+                stop_loss = "1.5%"
+            elif vol_pct < 3:
+                spacing = "0.5%"
+                take_profit = "1.0%"
+                stop_loss = "2.0%"
+            else:
+                spacing = "1.0%"
+                take_profit = "1.5%"
+                stop_loss = "2.5%"
+            
+            return {
+                "grid_spacing": spacing,
+                "take_profit": take_profit,
+                "stop_loss": stop_loss,
+                "position_size": "MEDIUM",
+                "max_positions": 6,
+                "timeframe": "15m"
+            }
+        
+        elif strategy == "SCALPING":
+            if vol_pct > 4:
+                spacing = "1.5%"
+                take_profit = "2.5%"
+                stop_loss = "3.5%"
+            else:
+                spacing = "1.0%"
+                take_profit = "2.0%"
+                stop_loss = "3.0%"
+            
+            return {
+                "take_profit": take_profit,
+                "stop_loss": stop_loss,
+                "position_size": "SMALL",
+                "max_positions": 3,
+                "timeframe": "5m"
+            }
+        
+        elif strategy == "TREND_FOLLOWING":
+            trend_strength = "STRONG" if "STRONG" in signals.get("trend", "") else "NORMAL"
+            
+            if trend_strength == "STRONG":
+                take_profit = "3.0%"
+                stop_loss = "2.0%"
+                position_size = "MEDIUM"
+            else:
+                take_profit = "2.0%"
+                stop_loss = "1.5%"
+                position_size = "SMALL"
+            
+            return {
+                "take_profit": take_profit,
+                "stop_loss": stop_loss,
+                "position_size": position_size,
+                "bias": "LONG" if "BULL" in signals.get("trend", "") else "SHORT",
+                "timeframe": "30m",
+                "max_positions": 4
+            }
+        
+        elif strategy == "MEAN_REVERSION":
+            rsi = analysis.get("rsi", 50)
+            if rsi < 30 or rsi > 70:
+                take_profit = "2.5%"
+                stop_loss = "3.0%"
+            else:
+                take_profit = "2.0%"
+                stop_loss = "2.5%"
+            
+            return {
+                "take_profit": take_profit,
+                "stop_loss": stop_loss,
+                "position_size": "MEDIUM",
+                "entry_condition": "RSI extreme",
+                "timeframe": "1h",
+                "max_positions": 5
+            }
+        
+        else:  # MOMENTUM
+            return {
+                "take_profit": "2.0%",
+                "stop_loss": "1.5%",
+                "position_size": "SMALL",
+                "timeframe": "15m",
+                "max_positions": 4,
+                "momentum_threshold": "3%"
+            }
+    
+    def get_strategy_reasoning(self, strategy: str, analysis: Dict) -> str:
+        """Get human-readable reasoning for strategy recommendation"""
+        signals = analysis.get("signals", {})
+        rsi = analysis.get("rsi", 50)
+        volatility = analysis.get("volatility", 0)
+        current_price = analysis.get("current_price", 1)
+        price_change = analysis.get("price_change_24h", 0)
+        
+        vol_pct = (volatility / current_price) * 100 if current_price > 0 else 0
+        
+        if strategy == "GRID":
+            if vol_pct < 1.5:
+                return "Low volatility creates stable price ranges perfect for tight grid trading"
+            elif vol_pct < 3:
+                return "Medium volatility allows for profitable grid trades with manageable risk"
+            else:
+                return "Higher volatility requires wider grid spacing but offers larger profit potential"
+        
+        elif strategy == "SCALPING":
+            if vol_pct > 3:
+                return "High volatility creates frequent price swings ideal for quick scalping profits"
+            else:
+                return "Moderate volatility provides scalping opportunities with controlled risk"
+        
+        elif strategy == "TREND_FOLLOWING":
+            trend = signals.get("trend", "")
+            if "STRONG" in trend:
+                return f"Strong {trend.lower()} trend with high confidence suggests following the momentum"
+            else:
+                return f"Clear {trend.lower()} trend direction suitable for trend following"
+        
+        elif strategy == "MEAN_REVERSION":
+            if rsi < 25 or rsi > 75:
+                return "Extreme RSI levels suggest price will revert to mean, perfect for mean reversion"
+            else:
+                return "RSI near extreme levels indicates potential reversal opportunities"
+        
+        else:  # MOMENTUM
+            if abs(price_change) > 5:
+                return "Strong price momentum suggests continuation, ideal for momentum trading"
+            else:
+                return "Moderate momentum provides opportunities for momentum-based entries"
 
 def main():
     helper = BybitTradingHelper()
@@ -550,9 +836,12 @@ def main():
         print("1. Analyze specific coin")
         print("2. Market overview")
         print("3. Live monitoring")
-        print("4. Exit")
+        print("4. Backtest strategy")
+        print("5. Portfolio analysis")
+        print("6. Find best strategies now")
+        print("7. Exit")
         
-        choice = input("\nChoose option (1-4): ").strip()
+        choice = input("\nChoose option (1-7): ").strip()
         
         if choice == "1":
             symbol = input("Enter symbol (e.g., BTCUSDT): ").strip().upper()
@@ -567,15 +856,29 @@ def main():
                 print(f"Volume 24h: ${analysis['volume_24h']:,.0f}")
                 print(f"Volatility: {(analysis['volatility']/analysis['current_price']*100):.2f}%")
                 print(f"Moving Averages: MA7=${analysis['moving_averages'].get('MA7', 0):.4f}, MA20=${analysis['moving_averages'].get('MA20', 0):.4f}")
+                print(f"Confidence Score: {analysis['signals']['confidence']}/100")
                 
         elif choice == "2":
             overview = helper.get_market_overview()
             
             print(f"\n📊 Market Overview - {overview['market_sentiment']}")
-            print("-" * 50)
+            print("=" * 60)
             
-            for opp in overview["top_opportunities"]:
-                print(f"{opp['symbol']}: {opp['recommendation']} | {opp['trend']} | RSI: {opp['rsi']:.1f} | 24h: {opp['price_change_24h']:+.2f}%")
+            print("\n🔥 Top Opportunities (by confidence):")
+            for i, opp in enumerate(overview["top_opportunities"][:10], 1):
+                print(f"{i:2d}. {opp['symbol']}: {opp['recommendation']} | {opp['trend']} | RSI: {opp['rsi']:.1f} | 24h: {opp['price_change_24h']:+.2f}% | Confidence: {opp['confidence']}/100")
+            
+            print(f"\n📈 Top Gainers (24h):")
+            for gainer in overview["top_gainers"]:
+                print(f"   {gainer['symbol']}: +{gainer['price_change_24h']:.2f}% | ${gainer['current_price']:.4f}")
+            
+            print(f"\n📉 Top Losers (24h):")
+            for loser in overview["top_losers"]:
+                print(f"   {loser['symbol']}: {loser['price_change_24h']:+.2f}% | ${loser['current_price']:.4f}")
+            
+            print(f"\n💰 High Volume Coins:")
+            for coin in overview["high_volume"]:
+                print(f"   {coin['symbol']}: ${coin['volume_24h']:,.0f} | {coin['price_change_24h']:+.2f}%")
         
         elif choice == "3":
             symbols_input = input("Enter symbols to monitor (comma-separated, e.g., BTCUSDT,ETHUSDT): ").strip()
@@ -590,6 +893,113 @@ def main():
             helper.monitor_live(symbols, interval)
         
         elif choice == "4":
+            symbol = input("Enter symbol to backtest (e.g., BTCUSDT): ").strip().upper()
+            strategy = input("Enter strategy (GRID/SCALPING, default GRID): ").strip().upper() or "GRID"
+            days = input("Enter number of days to backtest (default 30): ").strip()
+            days = int(days) if days.isdigit() else 30
+            
+            result = helper.backtest_strategy(symbol, strategy, days)
+            
+            if "error" in result:
+                print(f"Error: {result['error']}")
+            else:
+                print(f"\n📊 Backtest Results for {symbol}")
+                print("=" * 50)
+                print(f"Strategy: {result['strategy']}")
+                print(f"Period: {result['period_days']} days")
+                print(f"Initial Balance: ${result['initial_balance']:,.2f}")
+                print(f"Final Balance: ${result['final_balance']:,.2f}")
+                print(f"Total Return: {result['total_return']:+.2f}%")
+                print(f"Total Trades: {result['total_trades']}")
+                print(f"Win Rate: {result['win_rate']:.1f}%")
+        
+        elif choice == "5":
+            print("\n📊 Portfolio Analysis")
+            print("1. Generate portfolio report")
+            print("2. Suggest rebalancing")
+            print("3. Back to main menu")
+            
+            portfolio_choice = input("Choose option (1-3): ").strip()
+            
+            if portfolio_choice == "1":
+                # Example portfolio data
+                sample_positions = [
+                    {"symbol": "BTCUSDT", "quantity": 0.1, "current_price": 45000, "unrealized_pnl": 500},
+                    {"symbol": "ETHUSDT", "quantity": 1.5, "current_price": 2800, "unrealized_pnl": -200},
+                    {"symbol": "SOLUSDT", "quantity": 50, "current_price": 95, "unrealized_pnl": 150}
+                ]
+                
+                report = helper.generate_portfolio_report(sample_positions)
+                print(f"\n📈 Portfolio Report")
+                print("=" * 40)
+                print(f"Total Value: ${report['total_portfolio_value']:,.2f}")
+                print(f"Unrealized P&L: ${report['total_unrealized_pnl']:,.2f}")
+                print(f"Portfolio Return: {report['portfolio_return']:+.2f}%")
+                print(f"Position Count: {report['position_count']}")
+                print(f"Risk Score: {report['risk_score']}")
+                
+                print(f"\nSector Allocation:")
+                for sector, pct in report['sector_allocation'].items():
+                    print(f"  {sector}: {pct:.1f}%")
+            
+            elif portfolio_choice == "2":
+                # Example target allocation
+                target_allocation = {
+                    "BTCUSDT": 40,
+                    "ETHUSDT": 30,
+                    "SOLUSDT": 20,
+                    "ADAUSDT": 10
+                }
+                
+                sample_positions = [
+                    {"symbol": "BTCUSDT", "quantity": 0.1, "current_price": 45000, "unrealized_pnl": 500},
+                    {"symbol": "ETHUSDT", "quantity": 1.5, "current_price": 2800, "unrealized_pnl": -200},
+                    {"symbol": "SOLUSDT", "quantity": 50, "current_price": 95, "unrealized_pnl": 150}
+                ]
+                
+                suggestions = helper.suggest_portfolio_rebalancing(sample_positions, target_allocation)
+                print(f"\n🔄 Rebalancing Suggestions")
+                print("=" * 40)
+                print(f"Priority: {suggestions['priority']}")
+                
+                for action in suggestions['actions']:
+                    print(f"  {action['action']} {action['symbol']}: {action['amount']} - {action['reason']}")
+        
+        elif choice == "6":
+            print("\n🎯 Find Best Strategies Now")
+            print("This will analyze all trading pairs and recommend optimal strategies.")
+            
+            top_n = input("How many top strategies to show? (default 10): ").strip()
+            top_n = int(top_n) if top_n.isdigit() else 10
+            
+            result = helper.find_best_strategies_now(top_n)
+            
+            print(f"\n🚀 Best Trading Strategies - {result['market_conditions']} Market")
+            print("=" * 70)
+            
+            print(f"\n📊 Strategy Distribution:")
+            for strategy, count in result['strategy_distribution'].items():
+                print(f"  {strategy}: {count} pairs")
+            
+            print(f"\n⚠️  Risk Summary:")
+            for risk, count in result['risk_summary'].items():
+                print(f"  {risk}: {count} pairs")
+            
+            print(f"\n🔥 Top {top_n} Strategy Recommendations:")
+            for i, analysis in enumerate(result['top_strategies'], 1):
+                symbol = analysis['symbol']
+                strategy_info = analysis['strategy_info']
+                strategy = strategy_info['recommended_strategy']
+                score = strategy_info['score']
+                reasoning = strategy_info['reasoning']
+                params = strategy_info['parameters']
+                
+                print(f"\n{i:2d}. {symbol} - {strategy} (Score: {score})")
+                print(f"    💡 {reasoning}")
+                print(f"    ⚙️  Parameters: {params}")
+                print(f"    📈 Price: ${analysis['current_price']:.4f} | RSI: {analysis['rsi']:.1f} | Trend: {analysis['signals']['trend']}")
+        
+        elif choice == "7":
             print("Goodbye!")
             break
         else:
